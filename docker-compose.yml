@@ -80,7 +80,7 @@ services:
     image: postgres:16
     container_name: postgres
     ports:
-      - "15432:5432"
+      - "15432:5432"         # 5432 is reserved on this PC; containers still use postgres:5432
     environment:
       POSTGRES_USER: fraud
       POSTGRES_PASSWORD: fraud
@@ -88,6 +88,24 @@ services:
     volumes:
       - pg-data:/var/lib/postgresql/data
       - ./db:/docker-entrypoint-initdb.d   # init.sql goes here in step 6
+
+  # ---------- Producer: replays fraudTest.csv into Kafka (step 3) ----------
+  # Not started by a plain "docker compose up": start it on purpose with
+  #   docker compose up --build producer
+  producer:
+    build: ./producer
+    container_name: producer
+    profiles: ["stream"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      TOPIC: transactions.raw
+      DATA_FILE: /data/raw/fraudTest.csv
+      RATE: 200              # messages per second
+      LIMIT: 2000            # first test: 2000 rows only. Set to 0 to send everything.
+    volumes:
+      - ./data:/data:ro      # read-only access to your CSV files
+    depends_on:
+      - kafka
 
 volumes:
   kafka-data:
