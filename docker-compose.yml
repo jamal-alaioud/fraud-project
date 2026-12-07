@@ -46,7 +46,8 @@ services:
 
   # ---------- Spark: master + one worker ----------
   spark-master:
-    image: apache/spark:3.5.3
+    build: ./spark                  # our image: Spark 3.5.3 + psycopg2 + numpy
+    image: fraud-spark:3.5.3
     container_name: spark-master
     hostname: spark-master
     user: root
@@ -58,9 +59,12 @@ services:
       - ./spark:/opt/spark-apps
       - ./data:/opt/data
       - ./models:/opt/models
+      - spark-checkpoints:/opt/checkpoints   # Spark's "bookmarks" (shared with the worker)
+      - ivy-cache:/root/.ivy2                # downloaded connector jars, kept between runs
 
   spark-worker:
-    image: apache/spark:3.5.3
+    build: ./spark
+    image: fraud-spark:3.5.3        # same image as the master
     container_name: spark-worker
     hostname: spark-worker
     user: root
@@ -72,6 +76,7 @@ services:
       - ./spark:/opt/spark-apps
       - ./data:/opt/data
       - ./models:/opt/models
+      - spark-checkpoints:/opt/checkpoints
     depends_on:
       - spark-master
 
@@ -101,7 +106,7 @@ services:
       TOPIC: transactions.raw
       DATA_FILE: /data/raw/fraudTest.csv
       RATE: 200              # messages per second
-      LIMIT: 2000            # first test: 2000 rows only. Set to 0 to send everything.
+      LIMIT: 0            # first test: 2000 rows only. Set to 0 to send everything.
     volumes:
       - ./data:/data:ro      # read-only access to your CSV files
     depends_on:
@@ -110,3 +115,5 @@ services:
 volumes:
   kafka-data:
   pg-data:
+  spark-checkpoints:
+  ivy-cache:
