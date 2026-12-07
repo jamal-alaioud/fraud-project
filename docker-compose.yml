@@ -106,11 +106,26 @@ services:
       TOPIC: transactions.raw
       DATA_FILE: /data/raw/fraudTest.csv
       RATE: 200              # messages per second
-      LIMIT: 0            # first test: 2000 rows only. Set to 0 to send everything.
+      LIMIT: 0               # 0 = send every row (use e.g. 2000 for a quick test)
     volumes:
       - ./data:/data:ro      # read-only access to your CSV files
     depends_on:
       - kafka
+
+  # ---------- Dashboard: live charts from PostgreSQL (step 7) ----------
+  dashboard:
+    build: ./dashboard
+    container_name: dashboard
+    ports:
+      - "18501:8501"          # open http://localhost:8501
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DB: fraud
+      PG_USER: fraud
+      PG_PASSWORD: fraud
+    depends_on:
+      - postgres
 
 volumes:
   kafka-data:
