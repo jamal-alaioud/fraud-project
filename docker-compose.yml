@@ -117,7 +117,7 @@ services:
     build: ./dashboard
     container_name: dashboard
     ports:
-      - "18501:8501"          # open http://localhost:8501
+      - "18501:8501"         # 8501 is reserved on this PC: open http://localhost:18501
     environment:
       PG_HOST: postgres
       PG_PORT: 5432
@@ -126,6 +126,20 @@ services:
       PG_PASSWORD: fraud
     depends_on:
       - postgres
+
+  # ---------- Jupyter: the ML notebook (step 8) ----------
+  # Not started by a plain "docker compose up": start it on purpose with
+  #   docker compose up -d --build jupyter
+  jupyter:
+    build: ./jupyter
+    container_name: jupyter
+    profiles: ["ml"]
+    ports:
+      - "127.0.0.1:18888:8888"   # open http://localhost:18888 (only from your own PC)
+    volumes:
+      - ./notebooks:/work/notebooks   # your notebooks are saved on your PC
+      - ./data:/work/data:ro          # read-only access to the CSV files
+      - ./models:/work/models         # the trained model is saved here
 
 volumes:
   kafka-data:
