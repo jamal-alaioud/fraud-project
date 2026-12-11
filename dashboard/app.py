@@ -71,6 +71,14 @@ SQL_LATEST = """
     FROM transactions_clean ORDER BY event_time DESC LIMIT 15
 """
 
+SQL_MODEL_STATS = """
+    SELECT count(*)                         AS scored,
+           coalesce(sum(predicted), 0)      AS alerts,
+           coalesce(sum(predicted * actual), 0) AS correct_alerts,
+           coalesce(sum(actual), 0)         AS real_frauds
+    FROM fraud_predictions
+"""
+
 SQL_ALERTS = """
     SELECT event_time, trans_num, category, state, amt,
            round(fraud_probability::numeric, 3) AS probability, actual
@@ -130,13 +138,25 @@ def live_section():
     st.subheader("Latest transactions")
     st.dataframe(query(SQL_LATEST), hide_index=True, use_container_width=True)
 
-    # 5. Model alerts (filled in step 9)
-    st.subheader("Fraud alerts from the model")
+    # 5. Model alerts (step 9): the ML model scores every live transaction
+    st.subheader("Fraud alerts from the model (live)")
+    stats = query(SQL_MODEL_STATS).iloc[0]
+    scored, alerts_n = int(stats["scored"]), int(stats["alerts"])
+    correct, real = int(stats["correct_alerts"]), int(stats["real_frauds"])
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Transactions scored", f"{scored:,}")
+    m2.metric("Alerts raised", f"{alerts_n:,}")
+    m3.metric("Real frauds caught", f"{correct:,} / {real:,}",
+              f"recall {correct / real:.0%}" if real else None, delta_color="off")
+    m4.metric("Alerts that were real fraud", f"{correct / alerts_n:.0%}" if alerts_n else "-",
+              "precision", delta_color="off")
+
     alerts = query(SQL_ALERTS)
     if alerts.empty:
-        st.caption("No alerts yet. They appear once live scoring is added (step 9).")
+        st.caption("No alerts yet. They appear once the Spark job runs with the saved model (step 9).")
     else:
-        st.dataframe(alerts, hide_index=True, use_container_width=True)
+        alerts["really fraud?"] = alerts["actual"].map({1: "yes", 0: "no (false alarm)"})
+        st.dataframe(alerts.drop(columns=["actual"]), hide_index=True, use_container_width=True)
 
 
 live_section()

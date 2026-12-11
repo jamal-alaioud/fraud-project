@@ -10,6 +10,7 @@ Reads the live transactions from Kafka, cleans and enriches them, computes
             -> valid rows, cleaned ..... PostgreSQL transactions_clean
             -> totals per category ..... PostgreSQL kpi_category_minute
             -> totals per state ........ PostgreSQL kpi_state_minute
+            -> fraud model score ....... PostgreSQL fraud_predictions   (step 9)
 
 Run it (from CMD) with:
     docker exec -it spark-master /opt/spark/bin/spark-submit ^
@@ -19,8 +20,11 @@ Run it (from CMD) with:
       /opt/spark-apps/stream_job.py
 """
 
+import json
 import os
 
+from pyspark.ml import PipelineModel
+from pyspark.ml.functions import vector_to_array
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (DoubleType, IntegerType, LongType, StringType,
@@ -32,6 +36,7 @@ INPUT_TOPIC = "transactions.raw"
 DLQ_TOPIC = "transactions.dlq"
 CHECKPOINT_DIR = os.getenv("CHECKPOINT_DIR", "/opt/checkpoints")
 TRIGGER = "10 seconds"          # Spark processes a new micro-batch every 10 s
+MODEL_DIR = os.getenv("MODEL_DIR", "/opt/models")    # saved by the ML notebook (Part 5)
 
 PG = {
     "host": os.getenv("PG_HOST", "postgres"),
@@ -108,10 +113,15 @@ def clean(parsed: DataFrame) -> DataFrame:
          .withColumn("hour", F.hour(trans_ts))
          .withColumn("day_of_week", F.dayofweek(trans_ts))
          .withColumn("distance_km", F.round(2 * 6371 * F.asin(F.sqrt(a)), 2))
+         # 3 extra clues used by the fraud model (same formulas as the notebook, Part 2)
+         .withColumn("is_night", ((F.col("hour") >= 22) | (F.col("hour") <= 3)).cast("int"))
+         .withColumn("log_amt", F.log1p("amt"))
+         .withColumn("log_city_pop", F.log1p("city_pop"))
          .filter(F.col("event_ts").isNotNull())
          .select("trans_num", "event_ts", "trans_ts", "cc_num", "merchant", "category",
                  "amt", "gender", "city", "state", "city_pop", "age", "hour",
-                 "day_of_week", "distance_km", "is_fraud")
+                 "day_of_week", "distance_km", "is_fraud",
+                 "is_night", "log_amt", "log_city_pop")
     )
 
 
@@ -183,6 +193,28 @@ def kpi_sql(table: str, key: str) -> str:
     """
 
 
+# ---------------- Step 9: live fraud scoring ----------------
+PRED_COLS = ["trans_num", "event_ts", "amt", "category", "state",
+             "fraud_probability", "predicted", "actual"]
+PRED_SQL = """
+    INSERT INTO fraud_predictions (trans_num, event_time, amt, category, state,
+        fraud_probability, predicted, actual)
+    VALUES %s
+    ON CONFLICT (trans_num) DO NOTHING
+"""
+
+
+def score(clean_df: DataFrame, model: PipelineModel, threshold: float) -> DataFrame:
+    """Run the saved model on each transaction and decide: fraud alert or not."""
+    return (
+        model.transform(clean_df)
+        .withColumn("fraud_probability", F.round(vector_to_array("probability")[1], 4))
+        .withColumn("predicted", (F.col("fraud_probability") >= threshold).cast("int"))
+        .withColumn("actual", F.col("is_fraud"))
+        .select(*PRED_COLS)
+    )
+
+
 def make_writer(name: str, sql: str, columns: list):
     """Function Spark calls for every micro-batch (foreachBatch)."""
     def write_batch(batch_df: DataFrame, batch_id: int) -> None:
@@ -243,7 +275,25 @@ def main() -> None:
             .trigger(processingTime=TRIGGER)
             .start())
 
-    print("Streaming started: 4 queries running. Press Ctrl+C to stop.", flush=True)
+    # Query E (step 9): score every transaction with the model trained in the notebook.
+    n_queries = 4
+    model_path = f"{MODEL_DIR}/fraud_model"
+    if os.path.exists(model_path):
+        model = PipelineModel.load(model_path)
+        with open(f"{MODEL_DIR}/fraud_model_info.json") as f:
+            info = json.load(f)
+        threshold = float(info["threshold"])
+        print(f"Fraud model loaded: {info['model']} (alert threshold {threshold})", flush=True)
+        (score(clean_df, model, threshold).writeStream
+            .foreachBatch(make_writer("fraud_predictions", PRED_SQL, PRED_COLS))
+            .option("checkpointLocation", f"{CHECKPOINT_DIR}/fraud_predictions")
+            .trigger(processingTime=TRIGGER)
+            .start())
+        n_queries += 1
+    else:
+        print(f"No model found in {model_path}: live scoring skipped (run the notebook first).", flush=True)
+
+    print(f"Streaming started: {n_queries} queries running. Press Ctrl+C to stop.", flush=True)
     spark.streams.awaitAnyTermination()
 
 
